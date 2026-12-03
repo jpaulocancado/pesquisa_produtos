@@ -675,7 +675,7 @@ input[type=checkbox].ck{width:17px;height:17px;accent-color:var(--brand);cursor:
 // Copie o código que aparecer e cole aqui no lugar do atual.
 const ADMIN_HASH = '360a51243d68ecd01b1dcf251196a7ec0297add2537e50d690d498be48c6b05b'; // senha padrão: ponto2026
 const ADMIN_SESSION_KEY = 'phAdminUntil';
-const ADMIN_SESSION_MS = 8 * 60 * 60 * 1000; // fica liberado por 8h nesta aba
+const ADMIN_SESSION_MS = 30 * 24 * 60 * 60 * 1000; // fica liberado por 30 dias neste navegador (até clicar em sair)
 
 // ===== Firebase =====
 const FB = 'https://pesquisa-produtos-16475-default-rtdb.firebaseio.com';
@@ -1043,7 +1043,7 @@ let atualizandoEstoque = false;
 // assim vale em todos os aparelhos e ninguém acha sem saber a senha.
 // Uma cópia fica neste navegador para não buscar toda vez.
 function ghSlotUrl() {
-    const slot = sessionStorage.getItem(GH_SLOT_KEY);
+    const slot = localStorage.getItem(GH_SLOT_KEY);
     return slot ? `${FB}/_ghToken/${slot}.json` : '';
 }
 function getGhTokenLocal() { try { return localStorage.getItem(GH_TOKEN_KEY) || ''; } catch (e) { return ''; } }
@@ -1093,7 +1093,7 @@ function setStockBtnBusy(on, txt) {
 async function atualizarEstoqueAgora() {
     if (!requireAdmin(atualizarEstoqueAgora)) return;
     if (atualizandoEstoque) return;
-    if (!sessionStorage.getItem(GH_SLOT_KEY)) {
+    if (!localStorage.getItem(GH_SLOT_KEY)) {
         // sessão de admin antiga, de antes desta versão: pede a senha uma vez
         setAdmin(false);
         requireAdmin(atualizarEstoqueAgora);
@@ -1304,10 +1304,10 @@ function updateAdminBtn() {
 function setAdmin(on) {
     isAdmin = on;
     document.body.classList.toggle('is-admin', on);
-    if (on) sessionStorage.setItem(ADMIN_SESSION_KEY, String(Date.now() + ADMIN_SESSION_MS));
+    if (on) localStorage.setItem(ADMIN_SESSION_KEY, String(Date.now() + ADMIN_SESSION_MS));
     else {
-        sessionStorage.removeItem(ADMIN_SESSION_KEY);
-        sessionStorage.removeItem(GH_SLOT_KEY);
+        localStorage.removeItem(ADMIN_SESSION_KEY);
+        localStorage.removeItem(GH_SLOT_KEY);
         if (isEditMode) exitEditMode();
         ['productModal', 'manageTagsModal', 'tableConfigModal'].forEach(closeModal);
         $('dataMenu').classList.add('hidden');
@@ -1317,13 +1317,13 @@ function setAdmin(on) {
 }
 
 function restoreAdminSession() {
-    const until = Number(sessionStorage.getItem(ADMIN_SESSION_KEY) || 0);
+    const until = Number(localStorage.getItem(ADMIN_SESSION_KEY) || 0);
     if (until > Date.now()) setAdmin(true);
 }
 
 // Devolve true se já é admin. Senão abre a senha e, ao acertar, executa a ação.
 function requireAdmin(action) {
-    const until = Number(sessionStorage.getItem(ADMIN_SESSION_KEY) || 0);
+    const until = Number(localStorage.getItem(ADMIN_SESSION_KEY) || 0);
     if (isAdmin && until > Date.now()) return true;
     if (isAdmin) setAdmin(false); // sessão expirou
     pendingAdminAction = typeof action === 'function' ? action : null;
@@ -1350,7 +1350,7 @@ async function submitLogin() {
     if (h === ADMIN_HASH) {
         loginFails = 0;
         // endereço da chave do GitHub no Firebase: só dá para calcular sabendo a senha
-        sessionStorage.setItem(GH_SLOT_KEY, await sha256('gh-token:' + pass));
+        localStorage.setItem(GH_SLOT_KEY, await sha256('gh-token:' + pass));
         closeModal('loginModal');
         setAdmin(true);
         showToast('Modo administrador liberado');
