@@ -80,6 +80,8 @@ svg.i{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-widt
 .btn.danger:hover{background:var(--brand-soft)}
 .btn.sm{height:30px;padding:0 10px;font-size:13px;border-radius:7px}
 .btn[disabled]{opacity:.5;pointer-events:none}
+.btn.busy .i{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
 .icon-btn{width:32px;height:32px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted)}
 .icon-btn:hover{background:#EFEDEB;color:var(--ink)}
 .icon-btn.danger:hover{background:var(--brand-soft);color:var(--brand-dark)}
@@ -450,6 +452,10 @@ input[type=checkbox].ck{width:17px;height:17px;accent-color:var(--brand);cursor:
         </div>
         <input type="file" id="importJsonInput" accept=".json,.js,application/json,text/javascript" hidden>
       </div>
+      <button class="btn" type="button" id="updateStockBtn" title="Puxar agora o estoque do Bling">
+        <svg class="i" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg>
+        <span class="lbl">Atualizar estoque</span>
+      </button>
       <button class="btn primary" type="button" id="addProductBtn">
         <svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
         Novo produto
@@ -625,6 +631,30 @@ input[type=checkbox].ck{width:17px;height:17px;accent-color:var(--brand);cursor:
     <div class="modal-foot">
       <button class="btn" type="button" data-close>Cancelar</button>
       <button class="btn primary" type="button" id="loginBtn">Entrar</button>
+    </div>
+  </div>
+</div>
+
+<!-- Token do GitHub para atualizar o estoque -->
+<div class="modal-overlay" id="ghTokenModal">
+  <div class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="ghTokenTitle">
+    <div class="modal-head">
+      <h2 id="ghTokenTitle">Chave do GitHub</h2>
+      <button class="icon-btn" type="button" data-close aria-label="Fechar"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <form class="modal-body" id="ghTokenForm" autocomplete="off">
+      <p class="help">Para atualizar o estoque na hora, o app precisa de uma chave (token) do GitHub com permissão só de "Actions" neste repositório. Você cola uma vez só: ela fica guardada e vale em todos os aparelhos.</p>
+      <div class="field">
+        <label for="ghTokenInput">Token</label>
+        <input class="input" type="password" id="ghTokenInput" placeholder="github_pat_...">
+      </div>
+      <p class="login-err" id="ghTokenErr"></p>
+      <button type="submit" hidden></button>
+    </form>
+    <div class="modal-foot">
+      <button class="btn ghost" type="button" id="ghTokenClearBtn">Apagar chave salva</button>
+      <button class="btn" type="button" data-close>Cancelar</button>
+      <button class="btn primary" type="button" id="ghTokenSaveBtn">Salvar e atualizar</button>
     </div>
   </div>
 </div>
@@ -1001,6 +1031,118 @@ async function carregarEstoque() {
     return false;
 }
 
+// ===== Botão "Atualizar estoque" (admin) =====
+// Dispara o workflow estoque.yml no GitHub Actions e espera o /estoque do Firebase mudar.
+const GH_REPO = 'jpaulocancado/pesquisa_produtos';
+const GH_WORKFLOW = 'estoque.yml';
+const GH_TOKEN_KEY = 'phGithubToken';
+const GH_SLOT_KEY = 'phGhSlot';
+let atualizandoEstoque = false;
+
+// A chave fica no Firebase em /_ghToken/<código tirado da senha de admin>,
+// assim vale em todos os aparelhos e ninguém acha sem saber a senha.
+// Uma cópia fica neste navegador para não buscar toda vez.
+function ghSlotUrl() {
+    const slot = sessionStorage.getItem(GH_SLOT_KEY);
+    return slot ? `${FB}/_ghToken/${slot}.json` : '';
+}
+function getGhTokenLocal() { try { return localStorage.getItem(GH_TOKEN_KEY) || ''; } catch (e) { return ''; } }
+async function getGhToken() {
+    const local = getGhTokenLocal();
+    if (local) return local;
+    const url = ghSlotUrl();
+    if (!url) return '';
+    try {
+        const r = await fetchWithTimeout(url, 5000);
+        const t = r && r.ok ? await r.json() : '';
+        if (typeof t === 'string' && t) { try { localStorage.setItem(GH_TOKEN_KEY, t); } catch (e) { } return t; }
+    } catch (e) { }
+    return '';
+}
+async function setGhToken(t) {
+    try { t ? localStorage.setItem(GH_TOKEN_KEY, t) : localStorage.removeItem(GH_TOKEN_KEY); } catch (e) { }
+    const url = ghSlotUrl();
+    if (!url) return;
+    try {
+        await fetch(url, t ? { method: 'PUT', body: JSON.stringify(t) } : { method: 'DELETE' });
+    } catch (e) { }
+}
+
+function openGhTokenModal(msg) {
+    $('ghTokenInput').value = '';
+    $('ghTokenErr').textContent = msg || '';
+    $('ghTokenClearBtn').style.display = getGhTokenLocal() ? '' : 'none';
+    openModal('ghTokenModal');
+    setTimeout(() => $('ghTokenInput').focus(), 30);
+}
+async function saveGhToken() {
+    const t = $('ghTokenInput').value.trim();
+    if (!t) { $('ghTokenErr').textContent = 'Cole o token.'; return; }
+    await setGhToken(t);
+    closeModal('ghTokenModal');
+    atualizarEstoqueAgora();
+}
+
+function setStockBtnBusy(on, txt) {
+    const b = $('updateStockBtn');
+    b.classList.toggle('busy', on);
+    b.disabled = on;
+    b.querySelector('.lbl').textContent = txt || 'Atualizar estoque';
+}
+
+async function atualizarEstoqueAgora() {
+    if (!requireAdmin(atualizarEstoqueAgora)) return;
+    if (atualizandoEstoque) return;
+    if (!sessionStorage.getItem(GH_SLOT_KEY)) {
+        // sessão de admin antiga, de antes desta versão: pede a senha uma vez
+        setAdmin(false);
+        requireAdmin(atualizarEstoqueAgora);
+        return;
+    }
+    const token = await getGhToken();
+    if (!token) { openGhTokenModal(); return; }
+
+    atualizandoEstoque = true;
+    setStockBtnBusy(true, 'Atualizando…');
+    const antes = estoqueBling.atualizadoEm || 0;
+    try {
+        const r = await fetch(`https://api.github.com/repos/${GH_REPO}/actions/workflows/${GH_WORKFLOW}/dispatches`, {
+            method: 'POST',
+            headers: {
+                'Accept': 'application/vnd.github+json',
+                'Authorization': 'Bearer ' + token,
+                'X-GitHub-Api-Version': '2022-11-28'
+            },
+            body: JSON.stringify({ ref: 'main' })
+        });
+        if (r.status === 401 || r.status === 403 || r.status === 404) {
+            await setGhToken('');
+            openGhTokenModal('O GitHub recusou a chave (inválida, vencida ou sem permissão de Actions). Gere outra e cole aqui.');
+            return;
+        }
+        if (!r.ok) { showToast(`Erro ao chamar o GitHub (${r.status}).`); return; }
+
+        showToast('Atualização pedida. Leva 1 a 2 minutos…');
+        // espera o workflow gravar no Firebase (até ~5 min)
+        const limite = Date.now() + 5 * 60 * 1000;
+        while (Date.now() < limite) {
+            await new Promise(res => setTimeout(res, 10000));
+            await carregarEstoque();
+            if ((estoqueBling.atualizadoEm || 0) > antes) {
+                rerender();
+                showToast('Estoque atualizado');
+                return;
+            }
+        }
+        showToast('Ainda não terminou. Confira em GitHub → Actions; a página atualiza sozinha depois.');
+    } catch (e) {
+        showToast('Sem conexão com o GitHub. Tente de novo.');
+    } finally {
+        atualizandoEstoque = false;
+        setStockBtnBusy(false);
+    }
+}
+
 // ===== Carregar / salvar produtos =====
 function fetchWithTimeout(url, ms) {
     const controller = new AbortController();
@@ -1165,6 +1307,7 @@ function setAdmin(on) {
     if (on) sessionStorage.setItem(ADMIN_SESSION_KEY, String(Date.now() + ADMIN_SESSION_MS));
     else {
         sessionStorage.removeItem(ADMIN_SESSION_KEY);
+        sessionStorage.removeItem(GH_SLOT_KEY);
         if (isEditMode) exitEditMode();
         ['productModal', 'manageTagsModal', 'tableConfigModal'].forEach(closeModal);
         $('dataMenu').classList.add('hidden');
@@ -1206,6 +1349,8 @@ async function submitLogin() {
     const h = await sha256(pass);
     if (h === ADMIN_HASH) {
         loginFails = 0;
+        // endereço da chave do GitHub no Firebase: só dá para calcular sabendo a senha
+        sessionStorage.setItem(GH_SLOT_KEY, await sha256('gh-token:' + pass));
         closeModal('loginModal');
         setAdmin(true);
         showToast('Modo administrador liberado');
@@ -2115,6 +2260,10 @@ document.addEventListener('DOMContentLoaded', function () {
     });
     $('qtyCalcInput').addEventListener('input', applyQuantityHighlight);
     $('openTableConfigBtn').addEventListener('click', openTableConfigModal);
+    $('updateStockBtn').addEventListener('click', atualizarEstoqueAgora);
+    $('ghTokenSaveBtn').addEventListener('click', saveGhToken);
+    $('ghTokenForm').addEventListener('submit', e => { e.preventDefault(); saveGhToken(); });
+    $('ghTokenClearBtn').addEventListener('click', async () => { await setGhToken(''); closeModal('ghTokenModal'); showToast('Chave apagada deste navegador'); });
     $('saveTableConfigBtn').addEventListener('click', saveTableConfigFromModal);
 
     // Modos
